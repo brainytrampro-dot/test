@@ -13,44 +13,71 @@
     <cdk-step [stepControl]="customerDataFormGroup" [completed]="isStepCompleted(customerDataFormGroup, 0)" [hasError]="isStepHasError(customerDataFormGroup, 0)">
       <ng-template cdkStepLabel>
         <span>{{"customer.loan.initiation.steps.customerdata.label" | translate}}</span>
+
+        <!-- Sous-liste des clients affichée directement sous "Données Client" dans la sidebar -->
+        <ul *ngIf="isJointAccount && principalStepper?.selectedIndex === 0" class="sub-clients-list" (click)="$event.stopPropagation()">
+          <li
+            *ngFor="let customerCtrl of jointCustomersFormArray.controls; let i = index"
+            [class.active]="jointCustomerStepper?.selectedIndex === i"
+            [class.completed]="customerCtrl.valid"
+            (click)="jointCustomerStepper && (jointCustomerStepper.selectedIndex = i)">
+              <img src="assets/svg/formValid.svg" *ngIf="customerCtrl.valid; else: formInvalidIcon"/>
+              <ng-template #formInvalidIcon>
+                <img src="assets/svg/formInvalid.svg" />
+              </ng-template>
+            <span>
+              {{ customerCtrl.get('customerData')?.value?.personalInfo?.lastName }}
+              {{ customerCtrl.get('customerData')?.value?.personalInfo?.firstName }}
+            </span>
+          </li>
+        </ul>
       </ng-template>
 
       <!-- BRANCHE 1 : CAS CONJOINT -->
       <ng-container *ngIf="isJointAccount; else nominalCustomerStepper">
         <app-stepper
-          [nextFunction]="update"
-          [doneFunction]="doneCustomerStep"
-          [firstPreviousFunction]="previousStep"
-          [showNavigationList]="true"
-          doneButtonLabel="Suivant"
-          [disableFirstStepPreviousButton]="true">
+          #jointCustomerStepper
+          [showNavigationList]="false"
+          [showNavigationButtons]="false"
+          [showIndicator]="false">
 
-          <ng-container formArrayName="jointCustomersForms">
+          <ng-container formArrayName="jointsAccountsCustomerData">
             <cdk-step
-              *ngFor="let customerCtrl of jointCustomersFormArray.controls; let i = index"
+              *ngFor="let customerCtrl of jointCustomersFormArray.controls; let i = index; let isLast = last; let isFirst = first"
               [formGroupName]="i"
               [stepControl]="customerCtrl"
               [completed]="customerCtrl.valid">
 
-              <ng-template cdkStepLabel>
-                <span>
-                  {{ customerCtrl.get('customerData')?.value?.personalInfo?.lastName }}
-                  {{ customerCtrl.get('customerData')?.value?.personalInfo?.firstName }}
-                </span>
-              </ng-template>
+              <!-- Stepper interne du Client i : Step 1 (Employer) -> Step 2 (FinancialData) -->
+              <app-stepper
+                [nextFunction]="update"
+                [doneFunction]="isLast ? doneCustomerStep : nextJointCustomer"
+                [firstPreviousFunction]="isFirst ? previousStep : previousJointCustomer"
+                [showNavigationList]="false"
+                [showNavigationButtons]="true"
+                doneButtonLabel="Suivant"
+                [disableFirstStepPreviousButton]="isFirst"
+                [disabledDoneButton]="customerCtrl.invalid">
 
-              <div formGroupName="employer">
-                <ng-container *ngTemplateOutlet="employerFieldsTpl; context: {
-                  empGroup: customerCtrl.get('employer'),
-                  clientName: (customerCtrl.get('customerData')?.value?.personalInfo?.firstName + ' ' + customerCtrl.get('customerData')?.value?.personalInfo?.lastName)
-                }"></ng-container>
-              </div>
+                <!-- Sub-Step 1 : Employer -->
+                <cdk-step formGroupName="employer" [stepControl]="customerCtrl.get('employer')!">
+                  <ng-container *ngTemplateOutlet="employerFieldsTpl; context: {
+                    config: jointCustomerConfigs.get(
+                      customerCtrl.get('customerData')?.value?.customerCode
+                    ),
+                    empGroup: customerCtrl.get('employer'),
+                    clientName: (customerCtrl.get('customerData')?.value?.personalInfo?.firstName + ' ' + customerCtrl.get('customerData')?.value?.personalInfo?.lastName)
+                  }"></ng-container>
+                </cdk-step>
 
-              <div formGroupName="financialData">
-                <ng-container *ngTemplateOutlet="financialFieldsTpl; context: {
-                  finGroup: customerCtrl.get('financialData')
-                }"></ng-container>
-              </div>
+                <!-- Sub-Step 2 : FinancialData -->
+                <cdk-step formGroupName="financialData" [stepControl]="customerCtrl.get('financialData')!">
+                  <ng-container *ngTemplateOutlet="financialFieldsTpl; context: {
+                    finGroup: customerCtrl.get('financialData')
+                  }"></ng-container>
+                </cdk-step>
+
+              </app-stepper>
 
             </cdk-step>
           </ng-container>
@@ -61,7 +88,7 @@
       <!-- BRANCHE 2 : CAS NOMINAL -->
       <ng-template #nominalCustomerStepper>
         <app-stepper [nextFunction]="update" [doneFunction]="nextStep" [firstPreviousFunction]="previousStep"
-          [showNavigationList]="false" doneButtonLabel="Suivant" [disableFirstStepPreviousButton]="true" [disabledDoneButton]="customerHasNonSegement && !employerCutomerTypeControl.valid">
+          [showNavigationList]="false" doneButtonLabel="Suivant" [disableFirstStepPreviousButton]="true" [disabledDoneButton]="customerConfig.customerHasNonSegement && !employerCutomerTypeControl.valid">
 
           <cdk-step *ngIf="isProspect && personalInfoFormGroup" formGroupName="personalInfo" [stepControl]="personalInfoFormGroup">
             <div class="step-header">
@@ -137,13 +164,13 @@
                         <div class="form-control-container">
                           <mat-select formControlName="lastProfession" disableOptionCentering>
                             <mat-option>
-                              <ngx-mat-select-search [formControl]="professionFilterControl"
+                              <ngx-mat-select-search [formControl]="customerConfig.professionFilterControl"
                                                      [placeholderLabel]="'Recherche ici'"
                                                      [noEntriesFoundLabel]="'Aucun element correspondant trouvé'" ngDefaultControl>
                               </ngx-mat-select-search>
                               <span class="icon-search-select"></span>
                             </mat-option>
-                            <mat-option *ngFor="let prof of filteredProfessions$ | async" [value]="prof?.code">
+                            <mat-option *ngFor="let prof of customerConfig.filteredProfessions$ | async" [value]="prof?.code">
                               {{ prof.designation }}
                             </mat-option>
                           </mat-select>
@@ -330,7 +357,7 @@
           </cdk-step>
 
           <cdk-step formGroupName="employer" [stepControl]="employerFormGroup">
-            <ng-container *ngTemplateOutlet="employerFieldsTpl; context: { empGroup: employerFormGroup }"></ng-container>
+            <ng-container *ngTemplateOutlet="employerFieldsTpl; context: { empGroup: employerFormGroup, config: customerConfig } "></ng-container>
           </cdk-step>
 
           <cdk-step formGroupName="financialData" [stepControl]="financialDataFormGroup">
@@ -513,7 +540,7 @@
       <ng-template cdkStepLabel>
         <span><span>{{ "stepper.warranties" | translate }}</span></span>
       </ng-template>
-      <app-dossier-warranties-form [globalForm]="formGroup" [warrantiesFormArray]="warrantiesFormArray"
+      <app-dossier-warranties-form [globalForm]="formGroup" [warrantiesFormArray]="warrantiesFormArray" [restrictionsFormArray]="restrictionsFormArray"
         (validation)="statmentValidation()"></app-dossier-warranties-form>
     </cdk-step>
   </app-stepper>
@@ -524,7 +551,7 @@
 <!-- =========================================================================== -->
 
 <ng-template #financialFieldsTpl let-i="index" let-finGroup="finGroup">
-  <div [formGroup]="finGroup">
+  <div *ngIf="finGroup" [formGroup]="finGroup">
     <div class="step-header">
       <div class="step-title-container">
         <div class="step-visual">
@@ -616,8 +643,8 @@
   </div>
 </ng-template>
 
-<ng-template #employerFieldsTpl let-empGroup="empGroup" let-i="index" let-clientName="clientName">
-  <div [formGroup]="empGroup">
+<ng-template #employerFieldsTpl let-empGroup="empGroup" let-i="index" let-clientName="clientName" let-config="config">
+  <div *ngIf="empGroup" [formGroup]="empGroup">
     <div class="step-header">
       <div class="step-title-container">
         <div class="step-visual">
@@ -637,7 +664,7 @@
     <div class="step-form">
       <div class="stepper-content-body">
         <div class="step-form-container">
-          <div class="row" *ngIf="customerHasNonSegement">
+          <div class="row" *ngIf="config.customerHasNonSegement">
             <div class="col">
               <mat-form-field class="matselectsearch-dialog matselectsearch">
                 <mat-label class="form-control-label">{{ "customer.type.label" | translate }}<span>*</span></mat-label>
@@ -699,7 +726,7 @@
               </mat-form-field>
             </div>
           </div>
-          <div class="row" *ngIf="showSeparation">
+          <div class="row" *ngIf="config.showSeparation">
             <div class="col-md-auto">
               <label class="check-control">
                 <input type="checkbox" formControlName="separation">
@@ -710,20 +737,20 @@
               </label>
             </div>
           </div>
-          <div class="row" *ngIf="!empGroup?.get('separation')?.value && showProfessionList">
+          <div class="row" *ngIf="!empGroup?.get('separation')?.value && config.showProfessionList">
             <div class="col">
               <mat-form-field class="matselectsearch-dialog matselectsearch">
                 <mat-label class="form-control-label">{{ "Profession" | translate }}</mat-label>
                 <div class="form-control-container">
                   <mat-select [compareWith]="compareObjects" formControlName="profession" disableOptionCentering>
                     <mat-option>
-                      <ngx-mat-select-search [formControl]="professionFilterControl"
+                      <ngx-mat-select-search [formControl]="config.professionFilterControl"
                         [placeholderLabel]="'Recherche ici'"
                         [noEntriesFoundLabel]="'Aucun element correspondant trouvé'" ngDefaultControl>
                       </ngx-mat-select-search>
                       <span class="icon-search-select"></span>
                     </mat-option>
-                    <mat-option *ngFor="let prof of filteredProfessions$ | async" [value]="prof">
+                    <mat-option *ngFor="let prof of config.filteredProfessions$ | async" [value]="prof">
                       {{ prof.designation }}
                     </mat-option>
                   </mat-select>
