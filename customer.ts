@@ -537,4 +537,41 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
   get segmentClient(): string | undefined {
     return this.customerConfig?.segmentClient;
   }
+
+
+
+get activeCustomerConfig(): CustomerFormConfig | undefined {
+  if (!this.isJointAccount) {
+    return this.customerConfig;
+  }
+
+  // Fallback à 0 avant ngAfterViewInit (tant que @ViewChild jointCustomerStepper n'est pas initialisé)
+  const activeIndex = this.jointCustomerStepper?.selectedIndex ?? 0;
+  const activeGroup = this.jointCustomersFormArray?.at(activeIndex);
+  const customerCode = activeGroup?.get('customerData')?.value?.customerCode;
+
+  return customerCode ? this.jointCustomerConfigs.get(customerCode) : undefined;
+}
+
+// ------------ Getters unifiés (Nominal + Joint actif) -----------------
+get activitySector$(): Observable<CodeLabel[]> | undefined {
+  return this.activeCustomerConfig?.activitySector$;
+}
+get customerHasNonSegement(): boolean {
+  return this.activeCustomerConfig?.customerHasNonSegment ?? false;
+}
+get showProfessionList(): boolean {
+  return this.activeCustomerConfig?.showProfessionList ?? false;
+}
+get showContractType(): boolean {
+  return this.activeCustomerConfig?.showContractType ?? false;
+}
+get isClientMRE(): boolean {
+  return this.activeCustomerConfig?.isMRE ?? false;
+}
+get segmentClient(): string | undefined {
+  return this.activeCustomerConfig?.segmentClient;
+}
+
+
 }
