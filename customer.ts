@@ -574,4 +574,16 @@ get segmentClient(): string | undefined {
 }
 
 
+
+
+nextJointCustomer = () => {
+  const activeConfig = this.activeCustomerConfig;
+  const cutomerTypeCtrl = activeConfig?.employer.get('cutomerType');
+
+  if (!activeConfig?.customerHasNonSegment || cutomerTypeCtrl?.valid) {
+    this.update();
+    this.jointCustomerStepper?.next();
+  }
+};
+
 }
