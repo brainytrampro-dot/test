@@ -22,7 +22,7 @@ import {
   WarrantyType,
 } from '@core/models';
 import { Observable, Subject, Subscription, of } from 'rxjs';
-import { debounceTime, map, skip, take } from 'rxjs/operators';
+import { debounceTime, map, skip, take, takeUntil } from 'rxjs/operators';
 import { BaseComponent } from '@shared/components';
 import { Guarantor } from '@core/models/guarantor';
 import { DossierDataService, DossierDataStoreService, ReferentialService } from '@core/services';
@@ -34,6 +34,28 @@ import { convertFormValuesToDossierData } from '@loan-dossier/mapper/dossier-dat
 import { RefCustomerProfession } from '@core/models/RefCustomerProfession';
 import { Status } from '@loan-dossier/constants';
 import { DossierValidators } from '@loan-dossier/config/dossier-validators';
+
+interface CustomerFormConfig {
+  customerData: CustomerData;
+  employer: FormGroup;
+
+  market: string;
+  marketItem?: string;
+  professionFilterControl: FormControl;
+
+  segementClient?: string;
+  segmentClient?: string;
+
+  isMRE: boolean;
+  isClientMRE: boolean;
+  customerType: string;
+
+  filteredProfessions$: Observable<RefCustomerProfession[]>;
+
+  customerHasNonSegement: boolean;
+  showProfessionList: boolean;
+  showSeparation: boolean;
+}
 
 @Component({
   selector: 'app-initiation-stepper',
@@ -65,11 +87,8 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
   accord: string | undefined;
   filteredCities$?: Observable<RefCity[]>;
   filteredActivitiesSectors$?: Observable<ActivitySector[]>;
-  professions$: Observable<RefCustomerProfession[]> = of([]);
-  filteredProfessions$?: Observable<RefCustomerProfession[]>;
-  professionFilterControl = new FormControl();
+
   showProfessionList: boolean = false;
-  showSeparation: boolean = false;
   isClientMRE: boolean = false;
   segmentClient!: string;
   prospect: boolean | undefined;
@@ -77,9 +96,14 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
   isPpoPpcFamily: boolean = false;
   jointInsuranceFormsValid: boolean = false;
   isJointAccount: boolean = false;
+  customerConfig!: CustomerFormConfig;
+  jointCustomerConfigs = new Map<string, CustomerFormConfig>();
+  private readonly destroy$ = new Subject<void>();
+
   @Output() goToloanHistoryStep = new EventEmitter<any>();
   @Output() validation = new EventEmitter<any>();
   @ViewChild('principalStepper') principalStepper!: CdkStepper;
+  @ViewChild('jointCustomerStepper') jointCustomerStepper!: CdkStepper;
 
   constructor(
     public dossierStore: DossierDataStoreService,
@@ -93,36 +117,39 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
     this.activitiesSectors$ = this.refService.getAllActivitiesSectors();
     this.cities$ = this.refService.getCities();
     this.delayTypes$ = this.refService.mapToCodeDesignation(this.refService.getAllDelayTypes());
+    this.refService.getAllProfessions();
   }
 
+  nextJointCustomer = () => {
+    this.update();
+    this.jointCustomerStepper?.next();
+  };
+
+  previousJointCustomer = () => {
+    this.jointCustomerStepper?.previous();
+  };
   //TODO: [Urgent] To be refactored and split it to small methods and keep it simple and clean
   ngOnInit(): void {
     this.buildInitiationForm();
     this.listenTypeClientChanges();
     this.dossierStore.dossierData$.pipe(take(1)).subscribe(dossierData => {
+      if (dossierData.uuid) { this.stepsVisited = new Array(7).fill(true); }
       const productCode = dossierData?.product?.code;
       this.isPpoPpcFamily = [Products.PPO, Products.PPC, Products.PPO_PPR, Products.YASSIR, Products.YASSIR_PPR].includes(productCode as Products);
-      if (dossierData.uuid) { this.stepsVisited = new Array(7).fill(true); }
       this.refService.getAllPropertyTypes();
+
       const market = dossierData.customerData?.personalInfo?.market?.slice(-1);
       const segementClient = dossierData.customerData?.personalInfo?.segment;
       const isMRE = dossierData.customerData?.personalInfo?.residenceCountry !== "MAROC";
-      const marketitem = dossierData.customerData?.personalInfo?.market?.split('/')[1];
-
+      const marketitem = dossierData.customerData?.personalInfo?.market?.split('/')[1] ?? "";
+      
+      this.customerConfig = this.createCustomerConfig(dossierData.customerData!, this.formGroup.get('employer') as FormGroup);
       this.isJointAccount = !!dossierData.customerData?.isJointAccount;
-
-      if (this.isJointAccount) {
-        this.employerFormGroup.disable({ emitEvent: false });
-        this.financialDataFormGroup.disable({ emitEvent: false });
-        this.customerDataFormGroup.addControl('jointCustomersForms', this.jointCustomersFormArray);
-      }
-
-      this.isClientMRE = isMRE;
-      this.segmentClient = segementClient!;
       this.showContractType = dossierData.codeStatus !== Status.ADDITIONAL_AGENCY_INFORMATION_VALIDATION;
       this.patchedForm = true;
       this.dossierData = dossierData;
-      this.customerHasNonSegement = (isMRE && market === '1') || ((market === '9' || marketitem === '09PRI' || marketitem === '09PRO') && (!segementClient || !(segementClient?.includes("CLIPRI") && segementClient?.includes("CLIPRO"))));
+      this.customerHasNonSegement = this.customerConfig.customerHasNonSegement;
+    
 
       switch (marketitem) {
         case '01': {
@@ -157,15 +184,9 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
       }
 
       if (isMRE && market === '1') { this.dossierStore.updateTypeClient(''); }
-      if ((segementClient?.includes('CLIPRO') || ['02', '03', '09PRO'].includes(marketitem!)) && isMRE == false) {
-        this.showProfessionList = true;
-      }
-      if ((['03', '02'].includes(marketitem!))) {
-        this.showSeparation = true;
-      }
+  
       this.updatePropertyData(dossierData, {});
-      const cutomerType = dossierData.customerData?.personalInfo?.market?.includes("PRI") ? 'CLIPRI' : 'CLIPRO';
-      this.professions$ = this.refService.getAllCustomerProfessions(cutomerType!);
+      this.initializeJointCustomers(dossierData);
     });
 
     if (this.customerHasNonSegement) {
@@ -188,7 +209,7 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
       this.employerCutomerTypeControl?.updateValueAndValidity({ emitEvent: false });
     }
 
-    if (this.showContractType) {
+    if(this.showContractType) {
       this.contractTypeControl.addValidators([Validators.required]);
     }
 
@@ -204,10 +225,135 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
 
     this.filteredActivitiesSectors$ = this.selectService.filterOptions(this.activitiesSectors$, this.sectorActivityFilterControl, 'designation');
     this.filteredCities$ = this.selectService.filterOptions(this.cities$ ?? of([]), this.cityFilterControl, 'designation');
-    this.filteredProfessions$ = this.selectService.filterOptions(this.professions$ ?? of([]), this.professionFilterControl, 'designation');
     this.setupAutoSave();
     this.updateNotaryValidations();
     this.listenLoanObjectChanges();
+  }
+
+    ngAfterViewInit(): void {
+    if (this.patchedForm) {
+      const dossier = this.dossierStore.get();
+      const isImtilak = [Products.IMTILAK.toString(), Products.IMTILAK_PPR.toString()].includes(dossier.product?.code!);
+      const isMultipleRepurchase = [Products.YASSIR.toString(), Products.YASSIR_PPR.toString(), Products.PPO.toString(), Products.PPC.toString(), Products.PPO_PPR.toString()].includes(dossier.product?.code!);
+      const mechanisms = dossier.loanData?.mechanisms ?? [];
+      const repurchaseTypes = dossier.loanData?.repurchaseTypes ?? [];
+      const formattedRepurchaseTypes = isMultipleRepurchase ? repurchaseTypes : (repurchaseTypes.length > 0 ? repurchaseTypes[0] : null);
+
+      const loanData = {
+        ...dossier.loanData,
+        mechanisms: (isImtilak && mechanisms.length > 0) ? mechanisms[0] : mechanisms,
+        repurchaseTypes: formattedRepurchaseTypes
+      };
+
+      this.formGroup.patchValue({
+        ...dossier,
+        loanData,
+        personalInfo: dossier.customerData?.personalInfo,
+      });
+      
+
+      this.customerDataFormGroup?.updateValueAndValidity();
+      this.propertyDataNotaryFormGroup?.updateValueAndValidity();
+      this.employerFormGroup?.updateValueAndValidity();
+      this.prospectFormGroup?.updateValueAndValidity();
+      this.changeDetectorRef.detectChanges();
+    }
+
+    this.getControlValueChanges(this.separationFormControl).subscribe(value => {
+      if (value === false && this.isClientMRE === false && (this.employerCutomerTypeControl?.value == 'CLIPRO' || this.segmentClient?.includes('CLIPRO'))) {
+        this.professionFormControl.addValidators(Validators.required);
+        this.showProfessionList = true;
+      }
+      if (value === true) {
+        this.professionFormControl.removeValidators(Validators.required);
+        this.professionFormControl.reset();
+      }
+    });
+  }
+
+  private initializeJointCustomers(dossierData: DossierData): void {
+    if (!this.isJointAccount) return;
+    this.employerFormGroup.disable({ emitEvent: false });
+    this.financialDataFormGroup.disable({ emitEvent: false });
+    this.customerDataFormGroup.addControl('jointsAccountsCustomerData', this.jointCustomersFormArray);
+    this.jointCustomersFormArray.clear();
+    const allClients = [
+      ...(dossierData.jointsAccountsCustomerData ?? []),
+    ];
+    allClients.forEach((client: CustomerData) => {
+      const customerGroup = this.createJointCustomerGroup(client,this.getCustomerType(client));
+      this.jointCustomersFormArray.push(customerGroup);
+      const config = this.createCustomerConfig(client, customerGroup.get('employer') as FormGroup);
+      this.jointCustomerConfigs.set(client.customerCode!, config);
+    });   
+  }
+
+  private getCustomerType(client: CustomerData): string {
+    return client.personalInfo?.market?.includes('PRI') ? 'CLIPRI' : 'CLIPRO';
+  }
+
+  createCustomerConfig(customerData: CustomerData, employer: FormGroup): any {
+    const market = customerData?.personalInfo?.market?.slice(-1) ?? "";
+    const segementClient = customerData?.personalInfo?.segment;
+    const isMRE = customerData?.personalInfo?.residenceCountry !== "MAROC";
+    const marketItem = customerData?.personalInfo?.market?.split('/')[1];
+    const professionFilterControl = new FormControl();
+    const professions$ = this.refService.getAllCustomerProfessions(this.getCustomerType(customerData));
+
+    const configs =  {
+      customerData,
+      employer,
+      market,
+      marketItem,
+      professionFilterControl,
+      segementClient,
+      isMRE,
+      filteredProfessions$    : this.selectService.filterOptions(professions$ ?? of([]), professionFilterControl, 'designation'),
+      customerType            : this.getCustomerType(customerData),
+      isClientMRE             : isMRE,
+      segmentClient           : segementClient,
+      customerHasNonSegement  : (isMRE && market === '1') || ((market === '9' || marketItem === '09PRI' || marketItem === '09PRO') && (!segementClient || !(segementClient?.includes("CLIPRI") && segementClient?.includes("CLIPRO")))),
+      showProfessionList      : (segementClient?.includes('CLIPRO') || ['02', '03', '09PRO'].includes(marketItem!)) && isMRE === false,
+      showSeparation          : ['03', '02'].includes(marketItem!) 
+    };
+
+    this.configureCustomerValidators(configs);
+    return configs;
+  }
+
+  private configureCustomerValidators(config: CustomerFormConfig): void {
+    const typeControl = config.employer.get('cutomerType');
+    const separationControl = config.employer.get('separation');
+
+    typeControl?.valueChanges
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(() => this.updateProfessionVisibility(config));
+
+    separationControl?.valueChanges
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(() => this.updateProfessionVisibility(config));
+
+    this.updateProfessionVisibility(config);
+  }
+
+  private updateProfessionVisibility(config: CustomerFormConfig): void {
+    const customerType = config.employer.get('cutomerType')?.value as string | null;
+    const separation   = config.employer.get('separation')?.value as boolean | null;
+
+    const isProfessional =
+      customerType === 'CLIPRI'
+        ? false
+        : customerType === 'CLIPRO'
+          ? true
+          : !!config.segmentClient?.includes('CLIPRO')
+            || ['02', '03', '09PRO'].includes(config.marketItem ?? '');
+
+    const separationAllowsProfession = !config.showSeparation || separation === false;
+
+    config.showProfessionList =
+      !config.isMRE &&
+      isProfessional &&
+      separationAllowsProfession;
   }
 
   private listenLoanObjectChanges(): void {
@@ -236,65 +382,6 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
     });
   }
 
-  ngAfterViewInit(): void {
-    if (this.patchedForm) {
-      const dossier = this.dossierStore.get();
-      const isImtilak = [Products.IMTILAK.toString(), Products.IMTILAK_PPR.toString()].includes(dossier.product?.code!);
-      const isMultipleRepurchase = [Products.YASSIR.toString(), Products.YASSIR_PPR.toString(), Products.PPO.toString(), Products.PPC.toString(), Products.PPO_PPR.toString()].includes(dossier.product?.code!);
-      const mechanisms = dossier.loanData?.mechanisms ?? [];
-      const repurchaseTypes = dossier.loanData?.repurchaseTypes ?? [];
-      const formattedRepurchaseTypes = isMultipleRepurchase ? repurchaseTypes : (repurchaseTypes.length > 0 ? repurchaseTypes[0] : null);
-
-      const loanData = {
-        ...dossier.loanData,
-        mechanisms: (isImtilak && mechanisms.length > 0) ? mechanisms[0] : mechanisms,
-        repurchaseTypes: formattedRepurchaseTypes
-      };
-      const market = dossier.customerData?.personalInfo?.market || '';
-      const cutomerType = market.endsWith('PRI') ? 'CLIPRI' : market.endsWith('PRO') ? 'CLIPRO' : '';
-
-      if (this.isJointAccount) {
-        this.jointCustomersFormArray.clear();
-        const allClients = [
-          ...(dossier.customerData ? [dossier.customerData] : []),
-          ...(dossier.jointsAccountsCustomerData ?? []),
-        ];
-        allClients.forEach((client) => {
-          this.jointCustomersFormArray.push(this.createJointCustomerGroup(client, cutomerType));
-        });
-
-        this.formGroup.patchValue({
-          loanData,
-          personalInfo: dossier.customerData?.personalInfo,
-        });
-      } else {
-        this.formGroup.patchValue({
-          ...dossier,
-          loanData,
-          personalInfo: dossier.customerData?.personalInfo,
-          employer: { ...dossier.employer, cutomerType }
-        });
-      }
-
-      this.customerDataFormGroup?.updateValueAndValidity();
-      this.propertyDataNotaryFormGroup?.updateValueAndValidity();
-      this.employerFormGroup?.updateValueAndValidity();
-      this.prospectFormGroup?.updateValueAndValidity();
-      this.changeDetectorRef.detectChanges();
-    }
-
-    this.getControlValueChanges(this.separationFormControl).subscribe(value => {
-      if (value === false && this.isClientMRE === false && (this.employerCutomerTypeControl?.value == 'CLIPRO' || this.segmentClient?.includes('CLIPRO'))) {
-        this.professionFormControl.addValidators(Validators.required);
-        this.showProfessionList = true;
-      }
-      if (value === true) {
-        this.professionFormControl.removeValidators(Validators.required);
-        this.professionFormControl.reset();
-      }
-    });
-  }
-
   nextStep = () => {
     if (!this.customerHasNonSegement || (this.customerHasNonSegement && this.employerCutomerTypeControl?.valid)) {
       this.principalStepper.next();
@@ -311,9 +398,6 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
   };
 
   update = () => {
-    if (this.isJointAccount) {
-      console.log('jointCustomersData', this.jointCustomersFormArray.getRawValue());
-    }
     if (!this.customerHasNonSegement || (this.customerHasNonSegement && this.employerCutomerTypeControl?.valid)) {
       const dossier = this.dossierStore.get();
       const market = this.computeMarketFromCustomerType(dossier);
@@ -450,6 +534,7 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
     this.updatePropertyData(dossierPayload, savedDossier);
     this.dossierStore.update({
       warranties: savedDossier.warranties,
+      restrictions: savedDossier.restrictions,
       propertyData: savedDossier.propertyData,
       beneficiaries: savedDossier.beneficiaries,
       version: savedDossier.version,
@@ -545,7 +630,7 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
 
   private buildInitiationForm() {
     this.formGroup = this.formBuilder.group({
-      jointCustomersForms: this.formBuilder.array([]),
+      jointsAccountsCustomerData: this.formBuilder.array([]),
       personalInfo: this.buildProspectFormGroup(),
       employer: this.formBuilder.group({
         activitySector: new FormControl(null, [Validators.required]),
@@ -569,6 +654,7 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
       }),
       guarantors: this.formBuilder.array([]),
       warranties: this.formBuilder.array([], DossierValidators.minLengthArray(1)),
+      restrictions: this.formBuilder.array([]),
       beneficiaries: this.formBuilder.array([], DossierValidators.minLengthArray(1)),
       propertyData: this.formBuilder.group({
         properties: this.formBuilder.array([], DossierValidators.minLengthArray(1)),
@@ -739,6 +825,8 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
     this.employerCutomerTypeControl.reset();
   }
 
+  
+
   // ------------ Getters -----------------
   get formGroupRawValue(): any {                      return this.formGroup.getRawValue(); }
   get separation() {                                  return this.employerFormGroup?.get('separation')?.value; }
@@ -766,9 +854,15 @@ export class InitiationStepperComponent extends BaseComponent implements OnInit,
   get financialDataFormGroup(): AbstractControl {     return this.formGroup.get('financialData')!; }
   get notaryFormGroup(): AbstractControl {            return this.formGroup.get('notary')!; }
   get guarantorsFormArray(): FormArray {              return this.formGroup.controls['guarantors'] as FormArray; }
-  get warrantiesFormArray(): FormArray {              return this.formGroup.controls['warranties'] as FormArray; }
-  get beneficiariesFormArray(): FormArray {           return this.formGroup.controls['beneficiaries'] as FormArray; }
-  get representativesFormArray(): FormArray {         return this.formGroup.controls['representatives'] as FormArray; }
-  get propertiesFormArray(): FormArray {              return this.propertyDataFormGroup.controls['properties'] as FormArray; }
-  get jointCustomersFormArray(): FormArray {          return this.formGroup.get('jointCustomersForms') as FormArray; }
+  get warrantiesFormArray(): FormArray {              return this.formGroup.controls['warranties'] as FormArray;}
+  get beneficiariesFormArray(): FormArray {           return this.formGroup.controls['beneficiaries'] as FormArray;}
+  get representativesFormArray(): FormArray {         return this.formGroup.controls['representatives'] as FormArray;}
+  get propertiesFormArray(): FormArray {              return this.propertyDataFormGroup.controls['properties'] as FormArray;}
+  get restrictionsFormArray(): FormArray {            return this.formGroup.controls['restrictions'] as FormArray;}
+  get jointCustomersFormArray(): FormArray {          return this.formGroup.get('jointsAccountsCustomerData') as FormArray; }
+  get customerStepControl(): AbstractControl {
+    return this.isJointAccount
+      ? this.jointCustomersFormArray
+      : this.customerDataFormGroup;
+  }
 }
